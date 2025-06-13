@@ -34,20 +34,93 @@ Let stack have the state as:
 ```rust
 let ((r,g,b), mut alpha) = pixel.get_colors();               
     | 
-    t_0                                   |      stack = []  
+    t_0                                   |      bindings = [let __tmp_4..24 = pixel.get_colors()]  
+                                          |      stack = []
                                           |      ix = 0
-                                          |    tmp = '__tmp_4..24' (let __tmp_4..24 = pixel.get_colors())
-                                          |      patterns = [(r,g,b,), alpha]   
+                                          |      tmp = '__tmp_4..24' 
+                                          |      patterns = [(r,g,b), alpha]   
 
 let ((r,g,b), mut alpha) = pixel.get_colors();               
      | 
-     t_1                                  |      stack = [{ 
-                                          |
-                                          |
+     t_1                                  |      bindings = [  
+                                          |                  let __tmp_4..24 = pixel.get_colors(),
+                                          |                  let __tmp_5..12 = __tmp_4..24[0],
+                                          |                                 // __tmp_4..24[0] is the old ix, the one put on the stack
+                                          |                 ]
+                                          |      stack = [{ 
+                                          |         ix: 0,
+                                          |         tmp: '__tmp_4..24',
+                                          |         patterns = [alpha]
                                           |               }]  
                                           |      ix = 0
-                                          |    tmp = '__tmp_4..24' (let __tmp_4..24 = pixel.get_colors())
-                                          |      patterns = [(r,g,b,), alpha]       
+                                          |      tmp = '__tmp_4..24' 
+
+                                          |      patterns = [r,g,b]      
+
+let ((r,g,b), mut alpha) = pixel.get_colors();               
+      | 
+     t_2                                  |      bindings = [  
+                                          |                  let __tmp_4..24 = pixel.get_colors(),
+                                          |                  let __tmp_5..12 = __tmp_4..24[0],
+                                          |                  let r =  __tmp_5..12[ix=0]
+                                          |                 ]
+                                          |      stack = [{ 
+                                          |         ix: 0,
+                                          |         tmp: '__tmp_4..24',
+                                          |         patterns = [alpha]
+                                          |               }]  
+                                          |      ix = 0 -> ix += 1
+                                          |      tmp = '__tmp_4..24' 
+                                          |      patterns = [g,b]   
+
+...
+
+let ((r,g,b), mut alpha) = pixel.get_colors();               
+          | 
+         t_4                              |      bindings = [  
+                                          |                  let __tmp_4..24 = pixel.get_colors(),
+                                          |                  let __tmp_5..12 = __tmp_4..24[0],
+                                          |                  let r =  __tmp_5..12[ix=0],
+                                          |                  let g =  __tmp_5..12[ix=1],
+                                          |                  let b =  __tmp_5..12[ix=2]
+                                          |                 ]
+                                          |      stack = [{ 
+                                          |         ix: 0,
+                                          |         tmp: '__tmp_4..24',
+                                          |         patterns = [alpha]
+                                          |               }]  
+                                          |      ix = 2 -> ix += 1
+                                          |      tmp = '__tmp_4..24' 
+                                          |      patterns = [] 
+
+let ((r,g,b), mut alpha) = pixel.get_colors();               
+           | 
+          t_5                             |      bindings = [  
+                                          |                  let __tmp_4..24 = pixel.get_colors(),
+                                          |                  let __tmp_5..12 = __tmp_4..24[0],
+                                          |                  let r =  __tmp_5..12[ix=0],
+                                          |                  let g =  __tmp_5..12[ix=1],
+                                          |                  let b =  __tmp_5..12[ix=2]
+                                          |                 ]
+                                          |      stack = []  
+                                          |      ix = 0 -> ix += 1
+                                          |      tmp = '__tmp_4..24' 
+                                          |      patterns = [alpha] 
+
+let ((r,g,b), mut alpha) = pixel.get_colors();               
+                   | 
+                  t_6                     |      bindings = [  
+                                          |                  let __tmp_4..24 = pixel.get_colors(),
+                                          |                  let __tmp_5..12 = __tmp_4..24[0],
+                                          |                  let r =  __tmp_5..12[ix=0],
+                                          |                  let g =  __tmp_5..12[ix=1],
+                                          |                  let b =  __tmp_5..12[ix=2],
+                                          |                  let mut alpha =  __tmp_4..24[ix=1],
+                                          |                 ]
+                                          |      stack = []  
+                                          |      ix = 1 -> ix += 1
+                                          |      tmp = '__tmp_4..24' 
+                                          |      patterns = [] 
 ```
 
 

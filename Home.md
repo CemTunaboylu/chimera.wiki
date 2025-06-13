@@ -1,7 +1,4 @@
-Welcome to the chimera wiki! Here, we will have technical details of some implementations. 
-
-
-##Lowering let bindings with tuple patterns
+# Lowering let bindings with tuple patterns
 
 A let binding with tuple pattern is binding multiple identifiers at once to the right-hand-side expression via. tuple pattern matching. The parsed let binding will be held as a composite binding. Each tuple as a pattern is grouped as a `Pattern`, and whatever the right-hand-side expression is, it is enveloped as a single expression. The let binding with composite `Pattern`s of AST is lowered into the HIR let binding as destructured bindings i.e. each element in tuple pattern is transformed into a single binding. E.g.:
 

@@ -68,7 +68,7 @@ It is flattened as follows:
 [0,1,2,3,4,5,6,7,8]
 ```
 
-**`ColumnMajor`** where each column or in more general sense, the elements of the same indice in the inner most arrays of the tensor, laid out in memory contiguously. 0th element of the 1st row comes right after the 0th element of the 0th row. 
+**`ColumnMajor`** where each column or in more general sense, the elements of the same indice in the inner most arrays of the tensor, laid out in memory contiguously. 0th element of the 1st row comes right after the 0th element of the 0th row.
 
 Given a 2D buffer of ordered enumerated elements:
 
@@ -88,29 +88,34 @@ It is flattened as follows:
 
 **`Blocked`** where we divide the buffer/tensor into smaller pieces (with the same dimensionality) and order those smaller buffers/tensors in either row-major or column-major order as if they are separate tensors/buffers.
 
-Given a 3D buffer having its elements indiced w.r.t. to its 'group':
+Given a 3D buffer having its elements yet again ordered, they also have the 'group' mask alongside them which indicate which group the element in w.r.t it's position in the tensor:
 
 ```rust
 [
     [
-        [0,0,1,1],      --> [0,1,8,9] 
-        [0,0,1,1],      --> [2,3,10,11]
-        [2,2,3,3],      --> [16,17,24,25]
-        [2,2,3,3],      --> [18,19,26,27]
+        [0,1,2,3],                              // [0,0,1,1]
+        [4,5,6,7],                              // [0,0,1,1]
+        [8,9,10,11],                            // [2,2,3,3]
+        [12,13,14,15],                          // [2,2,3,3]
     ],
     [
-        [0,0,1,1],      --> [4,5,12,13]
-        [0,0,1,1],      --> [6,7,14,15]
-        [2,2,3,3],      --> [20,21,28,29]
-        [2,2,3,3],      --> [22,23,30,31]
-    ]
+        [16,17,18,19],                          // [0,0,1,1]
+        [20,21,22,23],                          // [0,0,1,1]
+        [24,25,26,27],                          // [2,2,3,3]
+        [28,29,30,31],                          // [2,2,3,3]
+    ],
 ]
 ```
 
-We have set of elements `{0,1,2,3}`. Each value of the element in the tensor is the index of the group belongs to. The nth element of the tensor, is shown to have its corresponding index right next to it, indicated by `-->`. The 3D tensor - the 'rectangle' - is divided into smaller chunks - 'cubes' -, and then each flattened either row or column major order.
+The flattened tensor with a Blocked layout with a block size of 2 would be as follows:
+
+```rust
+[ 0,1,4,5,16,17,20,21, 2,3,6,7,18,19,22,23, 8,9,12,13,24,25,28,29, 10,11,14,15,26,27,30,31]
+```
+
+To further make things easier to easy, we have the group of each element next to each other in the comment. The 0th group is the first 8 elements `0,1,4,5,16,17,20,21`. The 3D tensor - the 'rectangle' - is divided into smaller chunks - 'cubes' -, and then each flattened either row or column major order.
 
 <a name="delaying_memory_layout_materialization"></a>
-
 
 ## Delaying Memory Layout Materialization
 
@@ -122,7 +127,7 @@ Delaying materialization has a couple of levels into its implementation:
 
 ## Op-Tiling Analysis for Layout Choice
 
-- Given a buffer literal, lowering it's `AST` into `HIR` is delayed **after** finishing a specific pass to analyze the data flow i.e. the path the literal follows in terms of calculations/computations through the given code/payload. The effort for deciding the 'best' memory layout is w.r.t. to a heuristic assigning layout preferences to the operations/computations. For example, a matrix multiplication has high affinity to Blocked layouts (further explained in detail <a href="#SpecializedOptimizations">below</a>).
+- Given a buffer literal, lowering it's `AST` into `HIR` is delayed **after** finishing a specific pass to analyze the data flow i.e. the path the literal follows in terms of calculations/computations through the given code/payload. The effort for deciding the 'best' memory layout is w.r.t. heuristic assigning layout preferences to the operations/computations. For example, a matrix multiplication has high affinity to Blocked layouts (further explained in detail <a href="#SpecializedOptimizations">below</a>).
 
 The analyzing pass for buffer/tensor usage across IR scores operations by their tile-friendliness. Operations like matmul, add, relu, and broadcast score high, while gather, scatter, and dynamic shape ops score low.
 
@@ -141,7 +146,6 @@ For example, constructing zeros, external tensors (I/O) etc. are all represented
 🔖 Note: The default layout is `Blocked` unless proven otherwise. `Blocked` layout is great for matmul, conv and elementwise fusion. It also is cache- and SIMD- friendly. It also is tolerable for tile-hostile Ops like gather, scatter, reshape or reduce with minimal overhead. Thus, the system is biased toward high-performance memory access patterns.
 
 🔖 Note: Every decision, optimization including materialization takes place in `HIR` level. The pass to analyse the data flow operates on `HIR` constructs. The fusion itself is a `HIR` construct.
-
 
 <a name="lazy_initialization"></a>
 
@@ -166,7 +170,7 @@ pub struct Uninitialized {
 Each variant can be lowered into a concrete HIR canonical buffer/tensor after a layout is decided. We ensure that
 
 - allocations are layout-aware
-- layouts across fused Ops are consistent 
+- layouts across fused Ops are consistent
 - temporary or misaligned buffers/tensors are avoided
 
 <a name="fusing_layouts_with_operations_or_operations_with_operations"></a>

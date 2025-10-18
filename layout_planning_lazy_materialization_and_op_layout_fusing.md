@@ -1,6 +1,6 @@
 # Layout Planning, Lazy Materialization and Op/Layout fusing
 
-❗ Chimera don't include GPU payloads, only CPU (parallelism allowed).
+❗ Chimera doesn't include GPU payloads, only CPU (parallelism allowed).
 
 Chimera now treats layout as a first-class concern:
 
@@ -68,7 +68,7 @@ It is flattened as follows:
 [0,1,2,3,4,5,6,7,8]
 ```
 
-**`ColumnMajor`** where each column or in more general sense, the elements of the same indice in the inner most arrays of the tensor, laid out in memory contiguously. 0th element of the 1st row comes right after the 0th element of the 0th row.
+**`ColumnMajor`** where each column or in more general sense, the elements of the same index in the inner most arrays of the tensor, laid out in memory contiguously. 0th element of the 1st row comes right after the 0th element of the 0th row.
 
 Given a 2D buffer of ordered enumerated elements:
 
@@ -123,6 +123,12 @@ To avoid premature layout decisions and minimize memory movement, I introduced d
 
 Delaying materialization has a couple of levels into its implementation:
 
+- Delaying lowering AST into HIR when it is a collection after the passes that guide layout choice  
+- Lazy initialization of collection constructs (constructors, built-in methods like `ones()`, etc.), by delaying the resource acquisation and initialization until the point needed, or not at all. (Chimera implements RAII)
+- Fusing operations and layout changes
+
+🔖 Note: Every decision, optimization including materialization takes place in `HIR` level. The pass to analyse the data flow operates on `HIR` constructs. The fusion itself is a `HIR` construct.
+
 <a name="op_tiling_analysis_for_layout_choice"></a>
 
 ## Op-Tiling Analysis for Layout Choice
@@ -135,17 +141,14 @@ Cold-marked functions (via `#[cold]`) are deprioritized in this analysis. This a
 
 - The buffer/tensor analysis pass also enables fusion to eliminate redundant memory layout changes or other allocations such as broadcasting an operation with a scalar by fusing it to the next operation if it is provable that the intermediate result of the tensor is not needed in any other.
 
-The memory layout and materialization of buffers are planned around the fusion. Memory layout is decided according to operations that will follow. Later on, I will implement a profiling step as well which will run the code and try to infer which paths are taken more frequently and weigh this information in to further optimize the memory layout. Materialization is handled in 2 perspectives:
+The memory layout and materialization of buffers are planned around fusion and operations that will follow. Later on, I will implement a profiling step as well which will run the code and try to infer which paths are taken more frequently and weigh this information in to further optimize the memory layout. Materialization is handled in 2 perspectives:
 
 1. parsing the literal (code -> CST -> AST -> HIR)
-2. allocating the memory
-3. filling the memory according to the layout decided for the buffer by flattening it
+2. allocating the memory (resource acquisation) and filling the memory according to the layout decided for the buffer by flattening it (initialization)
 
 For example, constructing zeros, external tensors (I/O) etc. are all represented as Lazy initialization constructs.
 
 🔖 Note: The default layout is `Blocked` unless proven otherwise. `Blocked` layout is great for matmul, conv and elementwise fusion. It also is cache- and SIMD- friendly. It also is tolerable for tile-hostile Ops like gather, scatter, reshape or reduce with minimal overhead. Thus, the system is biased toward high-performance memory access patterns.
-
-🔖 Note: Every decision, optimization including materialization takes place in `HIR` level. The pass to analyse the data flow operates on `HIR` constructs. The fusion itself is a `HIR` construct.
 
 <a name="lazy_initialization"></a>
 
@@ -167,7 +170,7 @@ pub struct Uninitialized {
 }
 ```
 
-Each variant can be lowered into a concrete HIR canonical buffer/tensor after a layout is decided. We ensure that
+Each variant lowers to a concrete HIR canonical buffer/tensor after a layout is decided, ensuring
 
 - allocations are layout-aware
 - layouts across fused Ops are consistent
@@ -217,25 +220,20 @@ for i in 0..BATCH {
 }
 ```
 
-❗ Note that fusion still suffers performance-wise compared to cache friendly case where  the layout is optimized beforehand for the operation at hand. Nevertheless, fusion is orders of magnitude faster compared to the case where first the layout optimization is performed.
+❗ Note: Fusion doesn't fix a cache-unfriendly layout, but it removes intermediates, cuts reading/writing passes on the tensor to one. It won't fix inherently strided access, but it reduces total traffic of memory and improves reuse with loop blocking. Nevertheless, fusion is much faster compared to the case where first the layout is materialized and then computation is performed.
 
-> Without fusion we have:
+> Without fusion total memory traffic:
 
-- First pass: materialize layout change (e.g., transpose), we will be reading from and writing into memory (where the tensor cannot be fully fetched because of its size)
-- Second pass: compute on it (e.g., elementwise add)
-
-> Total memory traffic:
-
-- Read A → Write A’
-- Read A’ + B → Write C
-- 3 memory traversals, possibly all touching RAM
+- Read A → Write A’  (materializing layout change, e.g. transpose)
+- Read A’ and B → Write C (computing e.g. elementwise add) <br>
+∑ : 3 memory traversals, possibly all touching RAM
 
 > With Fusion:
 
-- We only read from the original layout once
-- Possibly read from other memories as well
-  - for broadcasted case, we will not materialise the buffer, it is a single variable
-  - for add or matmul, we will have the other tensor optimized
+- Read A as if A' and B → Write C  (only read from the original layout once)
+- For the reads from other memories
+  - broadcasted case, we will not materialise the buffer, it is a single variable
+  - add or matmul, we will have the other tensor memory layout optimized
 
 ❗ We still may have cache misses (from strided `a[j][i]` where CPU cannot prefetch optimally), but:
 
@@ -250,13 +248,14 @@ So while fusion doesn’t solve cache layout mismatch, it reduces total memory l
 
 ## Further optimizations
 
-Further optimizations with a Blocked memory layout, will include 'cleverly' choosing block sizes to fit in SIMD vector width, effectively tiling the memory access to make it SIMD compatible. Another analysis pass will mark operations as “SIMD candidate” (contiguity + shape check).
+With a Blocked memory layout:
 
-With Blocked layout, the CPU can speculatively prefetch next blocks without manual `_mm_prefetch()` since the tiles are contiguously stored. Next tile still can optionally be prefetched at top of loop if L2-miss bottlenecks are found or memory stride isn’t predictable enough.
+- 'Cleverly' choose block sizes to fit in SIMD vector width, effectively tiling the memory access to make it SIMD compatible. Another analysis pass will mark operations as “SIMD candidate” (contiguity + shape check).
 
-🔖 Note: When we have a non-contiguous slice of a tile, a temporary buffer will be needed to first store the values in so that they become contiguous (e.g. in a row-major block, the column is not SIMD aligned). Then SIMD the operation that is been fused. (AFAIK, this is how Intel MKL, cuBLAS, and other HPC libraries handle it as well). This also makes compiler transformations predictable.
+- Rely on hardware prefetch for predictable tile strides; optionally prefetch at loop tops if L2-misses or irregular strides appear.
+With Blocked layout, the CPU can speculatively prefetch next blocks without manual `_mm_prefetch()` since the tiles are contiguously stored.
 
-💧 In short, we fallback to copy-to-buffer + SIMD for layout-divergent reads.
+- If a tile slice is non-contiguous (e.g. in a row-major block, the column is not SIMD aligned), copy into a temporary buffer so that they become contiguous, vectorize there, then write back. In short, we fallback to copy-to-buffer + SIMD for layout-divergent reads. (AFAIK, this is how Intel MKL, cuBLAS, and other HPC libraries handle it as well)
 
 ## Pseudo-code
 
@@ -318,13 +317,9 @@ tile[ti][tj] = buffer[flat_idx];
 
 Matrix  multiplication can be further optimized with Strassen or Moosbauer-Pool algorithms reducing the total number of multiplications to perform. Since the buffers are in block layout, recursing into them is cache-friendly and parallelisable.  
 
-🔖 Note: Strassen and Moosbauer-Pool basically eliminates 'unnecessary' multiplication within the matmul by adding more additions to form intermediate terms. There are theoretical limits to this. It is proven that Strassen's algorithm has found the theoretical limit for min. number of multiplications. When hit the known size of matrices, multiplication can directly be performed with the known algorithm.
-
 ## Buffers/Tensors with Expressions
 
-Another step to decide is whether to store the expression by itself or as an index to an expression to its corresponding place in the arena. Storing the index has certain advantages such as deduplicating the repeating elements with minimal memory footprint.
-
-Further materialization of buffers will be omitted or defered to the execution where we actually need it to be materialized. For example:
+Sometimes we store the expression or an arena index instead of materialized data to deduplicate repeated elements and delay work. Further materialization of buffers will be omitted or defered to the execution where we actually need it to be materialized. For example:
 
 ```rust
 
@@ -333,15 +328,15 @@ Further materialization of buffers will be omitted or defered to the execution w
 
 By analyzing the control flow, the following can be performed:
 
-- defer the execution of the method `complex_method` if it is provably pure i.e. not mutating and until the point the method execution is defered to, execution result does not change,
+- defer the execution of the method `complex_method` if it is provably pure i.e. not mutating and until the point the method execution is defered to, execution result does not change (as if it is a reaching definition),
+  - if the layout contract for the Op the `complex_method` is being a parameter to isn't met beforehand, the `complex_method` is never computed/materialized, thus the error propagates 'up' in a way it reduces memory footprint
 - defer the materialization of the tensor i.e. allocating the memory for a `x` x `y` tensor if it is ever needed (we may indeed never need to)
-- compute `complex_method` when it will be a parameter to an Op, but only feed the result to the Op rather than the tensor reducing the memory footprint after ensuring that Op can be performed i.e. shape assertions are passed
 
 <a name="further_optimizations"></a>
 
 ## Future Extensions
 
-- For NCHW/NHWC layout switches, consider a permutation matrix codegen later
+- For NCHW/NHWC layout switches, a permutation matrix codegen
 - `#[layout(...)]` and `#[cold]` attributes to guide layout and heat-based optimization
 - Region-based fusion (tile regions vs scalar regions)
 - Profile-guided layout tuning
